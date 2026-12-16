@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fallen Dome</title>
+<meta name="claude:search" content="Original 3D open-city action shooter for the browser and VR. Drive a car, fight waves of raiders and defend a domed capitol under siege. Procedural music, sound effects and spoken radio lines.">
+<style>
+@import url("https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;800&family=Barlow:wght@400;600&display=swap");
+:root{color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--ink:#e9eef5;--dim:#9aa7b8;--amber:#ffb020;--green:#5ddc7a;--panel:#0a0f15d9}
+html,body{margin:0;height:100%;overflow:hidden;background:#06080b;color:var(--ink);font-family:Barlow,system-ui,sans-serif}
+canvas{display:block;width:100%;height:100%}
+#hud{position:fixed;inset:0;pointer-events:none;display:none}
+.abs{position:fixed;pointer-events:none;text-shadow:0 2px 6px #000}
+#top{top:calc(14px + env(safe-area-inset-top,0px));left:16px;font:600 20px "Barlow Condensed",sans-serif}
+#top b{color:var(--amber);font-weight:800}
+#cross{left:50%;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;border:2px solid #fff;border-radius:50%;opacity:.8}
+#msg{top:20%;width:100%;text-align:center;font:800 30px "Barlow Condensed",sans-serif;letter-spacing:.06em;color:var(--amber)}
+#pr{bottom:30%;width:100%;text-align:center;font:600 18px Barlow,sans-serif;color:var(--amber)}
+#cap{bottom:19%;width:100%;text-align:center;font:400 17px Barlow,sans-serif}
+#bars{left:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));width:240px;font:600 14px "Barlow Condensed",sans-serif;letter-spacing:.04em}
+.bar{height:8px;background:#0009;border:1px solid #ffffff33;border-radius:4px;overflow:hidden;margin:4px 0 10px}
+.bar i{display:block;height:100%;width:100%;background:var(--green);transition:width .2s}
+#ammo{right:18px;bottom:calc(16px + env(safe-area-inset-bottom,0px));font:800 34px "Barlow Condensed",sans-serif}
+#menu{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;background:var(--panel)}
+#menu h1{margin:0;font:800 clamp(44px,9vw,92px)/0.9 "Barlow Condensed",sans-serif;letter-spacing:.02em;color:var(--amber)}
+#menu p{margin:0;max-width:520px;line-height:1.55}
+#menu small{max-width:580px;line-height:1.7;color:var(--dim)}
+button{font:800 20px "Barlow Condensed",sans-serif;letter-spacing:.04em;min-width:240px;padding:12px 28px;border:0;border-radius:6px;background:var(--amber);color:#111;cursor:pointer}
+button.alt{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 2px #ffffff55}
+button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud">
+  <div class="abs" id="top">WAVE <b id="wave">0</b>/5 &nbsp;·&nbsp; SCORE <b id="score">0</b></div>
+  <div class="abs" id="cross"></div>
+  <div class="abs" id="msg"></div>
+  <div class="abs" id="pr"></div>
+  <div class="abs" id="cap"></div>
+  <div class="abs" id="bars">
+    PLAYER<div class="bar"><i id="hp"></i></div>
+    DOME<div class="bar"><i id="dhp" style="background:var(--amber)"></i></div>
+  </div>
+  <div class="abs" id="ammo">12 / 12</div>
+</div>
+
+<div id="menu">
+  <h1>FALLEN DOME</h1>
+  <p id="desc">Raiders are storming the capitol dome. Hold the line through five waves. Drive, shoot, and survive the night.</p>
+  <button id="start">START</button>
+  <button id="vr" class="alt" style="display:none">ENTER VR</button>
+  <small>PC: WASD move · Shift run · Mouse aim (move or drag) · Left click shoot · R reload · F enter or exit car · M music<br>VR: Left stick move · Right stick turn · Trigger shoot · A enter or exit car · B reload</small>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const keys={};
+const k=c=>!!keys[c];
+const dz=v=>Math.abs(v||0)>.15?v:0;
+let running=false,inVR=false,xrSess=null,ctrl=null,yaw=0,pitch=0,hp=100,domeHP=100,ammo=12,mag=12,reloading=0,score=0,kills=0,wave=0,driving=false,breakT=0,msgT=0,capT=0,msgText='',capText='',lastHit=99,prevA=false,prevB=false,musicOn=true;
+let AC=null,out=null,musicBus=null,nb=null,eng=null,engG=null,step=0;
+const CH=[110,87.3,130.8,98];
+const CHATTER=["Sentinel, this is Command. Keep that dome intact.","Eyes up, multiple hostiles on the north avenue.","Reinforcements are two minutes out. Hold your position.","Blue team, reload and regroup at the plaza.","Sentinel, they are trying to flank the east side."];
+const WAVE_LINES=["Wave one. Hostiles coming in from the east.","They're flanking from the river. Turn around!","Armored trucks on the avenue. Take them out.","Dome integrity is dropping. Hold the line!","Final wave. Everything they have is coming. Hold!"];
+
+// ---------- renderer and scene ----------
+const canvas=$('c');
+const renderer=new THREE.WebGLRenderer({canvas,antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth,innerHeight);
+renderer.xr.enabled=true;
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x121b27);
+scene.fog=new THREE.Fog(0x121b27,70,240);
+const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.05,400);
+camera.position.y=1.6;
+const rig=new THREE.Group(); rig.add(camera); scene.add(rig); rig.position.set(0,0,40);
+scene.add(new THREE.HemisphereLight(0x7f93b8,0x202622,1.1));
+const moon=new THREE.DirectionalLight(0xb8c8e8,.7); moon.position.set(40,80,20); scene.add(moon);
+const spot=new THREE.SpotLight(0xffe2b0,1.6,150,.55,.6); spot.position.set(35,70,35); spot.target.position.set(0,12,0); scene.add(spot,spot.target);
+
+const M=c=>new THREE.MeshLambertMaterial({color:c});
+const mesh=(w,h,d,c,x,y,z)=>{const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),M(c));m.position.set(x,y,z);return m;};
+
+// ---------- city ----------
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(500,500),M(0x2a3129));
+ground.rotation.x=-Math.PI/2; scene.add(ground);
+for(let i=-8;i<=8;i++){scene.add(mesh(500,.02,7,0x1b1d20,0,.01,i*30));scene.add(mesh(7,.02,500,0x1b1d20,i*30,.01,0));}
+const solids=[], walls=[];
+for(let i=-7;i<7;i++)for(let j=-7;j<7;j++){
+  const cx=i*30+15, cz=j*30+15;
+  if((Math.abs(cx)<30&&Math.abs(cz)<30)||Math.random()<.15)continue;
+  const w=8+Math.random()*8, d=8+Math.random()*8, h=6+Math.random()*(Math.random()<.2?50:18);
+  const x=cx+(Math.random()-.5)*4, z=cz+(Math.random()-.5)*4;
+  const b=mesh(w,h,d,new THREE.Color().setHSL(.6,.1,.16+Math.random()*.2),x,h/2,z);
+  scene.add(b); walls.push(b);
+  solids.push({x0:x-w/2,x1:x+w/2,z0:z-d/2,z1:z+d/2});
+}
+
+// capitol dome to defend
+const dome=new THREE.Mesh(new THREE.SphereGeometry(14,40,20,0,Math.PI*2,0,Math.PI/2),M(0xd8d2bf));
+dome.position.y=2; scene.add(dome); walls.push(dome);
+const plinth=mesh(34,2,34,0x9c978a,0,1,0); scene.add(plinth); walls.push(plinth);
+
+// car
+const car=new THREE.Group();
+car.add(mesh(2,.9,4.2,0x8a2a22,0,.75,0), mesh(1.7,.7,2,0x1d1f24,0,1.45,-.2));
+for(const [x,z] of [[-1,1.3],[1,1.3],[-1,-1.3],[1,-1.3]]){const w=new THREE.Mesh(new THREE.CylinderGeometry(.4,.4,.3,12),M(0x111111));w.rotation.z=Math.PI/2;w.position.set(x,.4,z);car.add(w);}
+car.userData.sp=0;
+scene.add(car); walls.push(car);
+
+// raiders
+const foes=[];
+function man(c){const g=new THREE.Group();g.add(mesh(.6,1.1,.4,c,0,1.1,0),mesh(.4,.4,.4,0xc8a27c,0,1.85,0),mesh(.16,.16,.6,0x111111,.3,1.25,-.3));return g;}
+function spawnWave(){
+  wave++; $('wave').textContent=wave; sfx('alarm');
+  say(WAVE_LINES[wave-1]||"Hold the line!");
+  const n=3+wave*2;
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2, r=110+Math.random()*30;
+    const g=man(wave%2?0x2a2f3a:0x4a2a22);
+    g.position.set(Math.cos(a)*r,0,Math.sin(a)*r);
+    scene.add(g);
+    foes.push({g,hp:3,cd:1+Math.random()*2,spd:3+Math.random()*1.5+wave*.3});
+  }
+}
+function killFoe(f){scene.remove(f.g);foes.splice(foes.indexOf(f),1);score+=100;kills++;sfx('kill');}
+
+// VR controller and in-headset HUD (DOM overlays are not visible inside VR)
+ctrl=renderer.xr.getController(0); ctrl.visible=false; rig.add(ctrl);
+ctrl.add(mesh(.07,.07,.4,0x222222,0,0,-.18));
+ctrl.addEventListener('selectstart',()=>{if(inVR)shoot();});
+const hc=document.createElement('canvas'); hc.width=512; hc.height=256;
+const hctx=hc.getContext('2d'), htex=new THREE.CanvasTexture(hc);
+const hplane=new THREE.Mesh(new THREE.PlaneGeometry(.9,.45),new THREE.MeshBasicMaterial({map:htex,transparent:true,depthTest:false}));
+hplane.position.set(0,-.3,-1); hplane.renderOrder=10; hplane.visible=false; camera.add(hplane);
+function drawVRHud(){
+  hctx.clearRect(0,0,512,256); hctx.fillStyle='rgba(5,7,10,.6)'; hctx.fillRect(0,0,512,256);
+  hctx.fillStyle='#e9eef5'; hctx.font='bold 26px sans-serif';
+  hctx.fillText(`WAVE ${wave}/5   SCORE ${score}`,16,44);
+  hctx.fillText(`HP ${Math.max(0,Math.round(hp))}  DOME ${Math.max(0,Math.round(domeHP))}  AMMO ${reloading>0?'...':ammo+'/'+mag}`,16,88);
+  hctx.fillStyle='#ffb020'; hctx.font='bold 30px sans-serif';
+  if(msgT>0)hctx.fillText(msgText,16,150);
+  hctx.fillStyle='#ffffff'; hctx.font='20px sans-serif';
+  if(capT>0){hctx.fillText(capText.slice(0,48),16,200);hctx.fillText(capText.slice(48,96),16,226);}
+  htex.needsUpdate=true;
+}
+
+// ---------- audio: Web Audio SFX + procedural music + speech ----------
+function initAudio(){
+  if(AC)return;
+  AC=new (window.AudioContext||window.webkitAudioContext)();
+  out=AC.createGain(); out.gain.value=.6; out.connect(AC.destination);
+  musicBus=AC.createGain(); musicBus.gain.value=musicOn?.16:0; musicBus.connect(out);
+  nb=AC.createBuffer(1,AC.sampleRate*1.5,AC.sampleRate);
+  const d=nb.getChannelData(0); for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+  eng=AC.createOscillator(); engG=AC.createGain(); engG.gain.value=0;
+  eng.type='sawtooth'; eng.connect(engG).connect(out); eng.start();
+  setInterval(music,125);
+}
+function tone(f,t,d,type,vol,dest){const o=AC.createOscillator(),g=AC.createGain();o.type=type;o.frequency.value=f;g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g).connect(dest);o.start(t);o.stop(t+d+.05);}
+function noiseHit(t,d,vol,ft,fq,dest){const s=AC.createBufferSource(),f=AC.createBiquadFilter(),g=AC.createGain();s.buffer=nb;f.type=ft;f.frequency.value=fq;g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+d);s.connect(f).connect(g).connect(dest);s.start(t);s.stop(t+d+.05);}
+function kick(t,dest){const o=AC.createOscillator(),g=AC.createGain();o.frequency.setValueAtTime(140,t);o.frequency.exponentialRampToValueAtTime(40,t+.15);g.gain.setValueAtTime(.9,t);g.gain.exponentialRampToValueAtTime(.001,t+.2);o.connect(g).connect(dest);o.start(t);o.stop(t+.21);}
+function music(){
+  if(!AC)return;
+  const t=AC.currentTime+.03, s=step&15, root=CH[(step>>4)&3];
+  if(s%2===0)tone(root/2,t,.16,'sawtooth',.35,musicBus);
+  tone(root*4*[1,1.5,2,1.5][s&3],t,.09,'square',.06,musicBus);
+  if(s%4===0)kick(t,musicBus);
+  if(s===4||s===12)noiseHit(t,.16,.35,'highpass',1600,musicBus);
+  if(s%2===1)noiseHit(t,.03,.12,'highpass',7000,musicBus);
+  step++;
+}
+function toggleMusic(){musicOn=!musicOn; if(musicBus)musicBus.gain.value=musicOn?.16:0;}
+function sfx(n){
+  if(!AC)return; const t=AC.currentTime;
+  if(n==='shot')noiseHit(t,.22,.7,'lowpass',2600,out);
+  else if(n==='eshot')noiseHit(t,.15,.25,'lowpass',1400,out);
+  else if(n==='hit')tone(1400,t,.07,'square',.12,out);
+  else if(n==='kill'){tone(660,t,.1,'triangle',.25,out);tone(990,t+.09,.15,'triangle',.25,out);}
+  else if(n==='hurt')tone(150,t,.2,'sawtooth',.25,out);
+  else if(n==='reload'){tone(300,t,.05,'square',.15,out);tone(500,t+.25,.05,'square',.15,out);}
+  else if(n==='boom')noiseHit(t,1.3,1,'lowpass',500,out);
+  else if(n==='alarm'){const o=AC.createOscillator(),g=AC.createGain();o.type='sawtooth';o.frequency.setValueAtTime(500,t);o.frequency.linearRampToValueAtTime(900,t+.8);o.frequency.linearRampToValueAtTime(500,t+1.6);g.gain.setValueAtTime(.15,t);g.gain.linearRampToValueAtTime(0,t+1.6);o.connect(g).connect(out);o.start(t);o.stop(t+1.7);}
+}
+function say(t){
+  capText=t; capT=4.5; $('cap').textContent=t;
+  if(!('speechSynthesis' in window))return;
+  speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(t); u.rate=1.05; u.pitch=.85; u.lang='en-US';
+  const v=speechSynthesis.getVoices().find(v=>/^en/i.test(v.lang)&&/male|david|mark|daniel|guy/i.test(v.name));
+  if(v)u.voice=v;
+  speechSynthesis.speak(u);
+}
+function msg(t,d=2.5){msgText=t; msgT=d; $('msg').textContent=t;}
+
+// ---------- world helpers ----------
+function free(x,z,m=.5){
+  if(Math.hypot(x,z)<18+m)return false;
+  return !solids.some(b=>x>b.x0-m&&x<b.x1+m&&z>b.z0-m&&z<b.z1+m);
+}
+function moveFree(dx,dz){const p=rig.position; if(free(p.x+dx,p.z))p.x+=dx; if(free(p.x,p.z+dz))p.z+=dz;}
+
+// ---------- actions ----------
+const ray=new THREE.Raycaster(), org=new THREE.Vector3(), dir=new THREE.Vector3(), mtx=new THREE.Matrix4();
+function shoot(){
+  if(!running||reloading>0)return;
+  if(ammo<=0){reload();return;}
+  ammo--; sfx('shot');
+  if(inVR&&ctrl){ctrl.getWorldPosition(org);mtx.extractRotation(ctrl.matrixWorld);dir.set(0,0,-1).applyMatrix4(mtx).normalize();}
+  else{camera.getWorldPosition(org);camera.getWorldDirection(dir);}
+  ray.set(org,dir);
+  const hit=ray.intersectObjects([...foes.map(f=>f.g),...walls],true)[0];
+  if(hit){const f=foes.find(f=>f.g===hit.object.parent); if(f){if(--f.hp<=0)killFoe(f); else sfx('hit');}}
+  if(ammo===0)reload();
+  hud();
+}
+function reload(){if(reloading>0||ammo===mag)return; reloading=1.4; sfx('reload');}
+function toggleCar(){
+  if(!running)return;
+  if(driving){
+    driving=false; const h=car.rotation.y;
+    rig.position.set(car.position.x+Math.cos(h)*2.6,0,car.position.z-Math.sin(h)*2.6);
+    car.userData.sp=0;
+  } else if(Math.hypot(rig.position.x-car.position.x,rig.position.z-car.position.z)<4.5){
+    driving=true; yaw=car.rotation.y;
+  }
+}
+function hud(){
+  $('wave').textContent=wave; $('score').textContent=score;
+  $('hp').style.width=Math.max(0,hp)+'%'; $('dhp').style.width=Math.max(0,domeHP)+'%';
+  $('ammo').textContent=reloading>0?'RELOADING…':ammo+' / '+mag;
+}
+function spawnFoesCleanup(){for(const f of foes)scene.remove(f.g); foes.length=0;}
+function resetGame(){
+  spawnFoesCleanup();
+  hp=100; domeHP=100; ammo=mag; reloading=0; score=0; kills=0; wave=0; breakT=0;
+  driving=false; yaw=0; pitch=0; lastHit=99;
+  rig.position.set(0,0,40);
+  car.position.set(8,0,60); car.rotation.y=0; car.userData.sp=0;
+  hud();
+}
+function startGame(){
+  resetGame(); running=true;
+  $('menu').style.display='none'; $('hud').style.display='block';
+  hplane.visible=inVR;
+  msg('HOLD THE DOME',2.5);
+  say('Command to all units. Hostiles are inside the perimeter. Hold the dome!');
+}
+function endGame(won){
+  running=false; driving=false;
+  $('hud').style.display='none'; $('menu').style.display='flex';
+  hplane.visible=false;
+  $('menu').querySelector('h1').textContent=won?'DOME SECURED':'DOME FALLEN';
+  $('desc').textContent=(won?'You held all five waves. ':'The capitol was overrun. ')+'Score '+score+' · Kills '+kills;
+  $('start').textContent='PLAY AGAIN';
+  say(won?"Dome secured. Good work, Sentinel.":"We've lost the dome. Get out of there!");
+  if(xrSess)xrSess.end().catch(()=>{});
+}
+
+// ---------- update ----------
+const fwd=new THREE.Vector3(), rgt=new THREE.Vector3();
+function update(dt){
+  if(reloading>0&&(reloading-=dt)<=0){ammo=mag;}
+  if(msgT>0&&(msgT-=dt)<=0)$('msg').textContent='';
+  if(capT>0&&(capT-=dt)<=0)$('cap').textContent='';
+  lastHit+=dt; if(lastHit>5&&hp<100)hp=Math.min(100,hp+dt*8);
+
+  // VR controller input
+  let sx=0,sy=0,tx=0,a=false,b=false;
+  if(inVR&&xrSess)for(const src of xrSess.inputSources){
+    const gp=src.gamepad; if(!gp)continue;
+    if(src.handedness==='left'){sx=dz(gp.axes[2]);sy=dz(gp.axes[3]);}
+    if(src.handedness==='right'){tx=dz(gp.axes[2]);}
+    if(gp.buttons[4]&&gp.buttons[4].pressed)a=true;
+    if(gp.buttons[5]&&gp.buttons[5].pressed)b=true;
+  }
+  if(a&&!prevA)toggleCar(); prevA=a;
+  if(b&&!prevB)reload(); prevB=b;
+  if(!driving)yaw-=tx*dt*2.2;
+
+  camera.getWorldDirection(fwd); fwd.y=0; fwd.normalize(); rgt.set(-fwd.z,0,fwd.x);
+
+  if(driving){
+    let v=car.userData.sp+((k('KeyW')?1:0)-(k('KeyS')?.6:0))*dt*14;
+    v*=(k('KeyW')||k('KeyS'))?.995:.97;
+    v=Math.max(-8,Math.min(30,v));
+    car.rotation.y+=((k('KeyA')?1:0)-(k('KeyD')?1:0))*dt*Math.sign(v)*Math.min(Math.abs(v),14)*.05;
+    const nx=car.position.x-Math.sin(car.rotation.y)*v*dt, nz=car.position.z-Math.cos(car.rotation.y)*v*dt;
+    if(free(nx,nz,1.6))car.position.set(nx,0,nz); else v*=-.3;
+    car.userData.sp=v;
+    rig.position.copy(car.position);
+    camera.position.set(0,2.2,6.5); camera.rotation.x=-.18;
+    if(AC){eng.frequency.value=40+Math.abs(v)*5; engG.gain.value=.05;}
+  } else {
+    const f=(k('KeyW')?1:0)-(k('KeyS')?1:0), r=(k('KeyD')?1:0)-(k('KeyA')?1:0);
+    const ff=f-sy, rr=r+sx;
+    const vx=fwd.x*ff+rgt.x*rr, vz=fwd.z*ff+rgt.z*rr, L=Math.hypot(vx,vz);
+    if(L>.05){const s=(k('ShiftLeft')?9:5)*dt/L; moveFree(vx*s,vz*s);}
+    camera.position.set(0,1.6,0); camera.rotation.x=pitch;
+    if(AC)engG.gain.value=0;
+  }
+  rig.rotation.y=driving?car.rotation.y:yaw;
+
+  // raiders
+  const px=rig.position.x, pz=rig.position.z;
+  for(const f of foes){
+    const g=f.g, x=g.position.x, z=g.position.z;
+    const dp=Math.hypot(px-x,pz-z), dd=Math.hypot(x,z), chase=dp<35;
+    const gx=chase?px:0, gz=chase?pz:0, stop=chase?8:20;
+    const dx=gx-x, dzz=gz-z, dist=Math.hypot(dx,dzz);
+    g.rotation.y=Math.atan2(-dx,-dzz);
+    if(dist>stop){const s=f.spd*dt/dist; g.position.x+=dx*s; g.position.z+=dzz*s;}
+    if(dd<22)domeHP-=dt*.8;
+    if((f.cd-=dt)<=0&&dp<40){
+      f.cd=1.2+Math.random()*1.3; sfx('eshot');
+      if(Math.random()<.5){hp-=4; lastHit=0; sfx('hurt');}
+    }
+  }
+
+  // wave flow
+  if(foes.length===0&&wave<5){
+    if(!breakT){breakT=4; msg(wave?'WAVE CLEARED':'GET READY',3);}
+    if((breakT-=dt)<=0){breakT=0; spawnWave();}
+  }
+  if(wave>=5&&foes.length===0)return endGame(true);
+  if(hp<=0)return endGame(false);
+  if(domeHP<=0){domeHP=0; return endGame(false);}
+
+  const near=!driving&&Math.hypot(px-car.position.x,pz-car.position.z)<4.5;
+  $('pr').textContent=driving?'':near?(inVR?'PRESS A TO DRIVE':'PRESS F TO DRIVE'):'';
+  if(Math.random()<dt*.03)say(CHATTER[Math.random()*CHATTER.length|0]);
+  if(inVR)drawVRHud();
+  hud();
+}
+
+// ---------- input ----------
+addEventListener('keydown',e=>{
+  if(e.repeat)return; keys[e.code]=true;
+  if(e.code==='KeyF')toggleCar();
+  if(e.code==='KeyR')reload();
+  if(e.code==='KeyM')toggleMusic();
+});
+addEventListener('keyup',e=>{keys[e.code]=false;});
+addEventListener('mousemove',e=>{
+  if(!running||driving)return;
+  if(document.pointerLockElement===canvas||(e.buttons&1)){
+    yaw-=e.movementX*.0025;
+    pitch=Math.max(-1.3,Math.min(1.3,pitch-e.movementY*.0025));
+  }
+});
+canvas.addEventListener('mousedown',e=>{if(e.button===0)shoot();});
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth,innerHeight);});
+
+// ---------- menu buttons ----------
+$('start').onclick=()=>{
+  initAudio();
+  try{canvas.requestPointerLock()?.catch?.(()=>{});}catch(e){}
+  startGame();
+};
+async function startVR(){
+  initAudio();
+  try{
+    const s=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','bounded-floor']});
+    renderer.xr.setReferenceSpaceType('local-floor');
+    await renderer.xr.setSession(s);
+    xrSess=s; inVR=true; ctrl.visible=true;
+    s.addEventListener('end',()=>{inVR=false; xrSess=null; ctrl.visible=false; hplane.visible=false;});
+    startGame();
+  }catch(e){$('desc').textContent='Could not start VR: '+e.message;}
+}
+$('vr').onclick=startVR;
+if(navigator.xr&&navigator.xr.isSessionSupported){
+  navigator.xr.isSessionSupported('immersive-vr').then(ok=>{if(ok)$('vr').style.display='inline-block';}).catch(()=>{});
+}
+
+// ---------- main loop ----------
+const clock=new THREE.Clock();
+renderer.setAnimationLoop(()=>{
+  const dt=Math.min(clock.getDelta(),.05);
+  if(running)update(dt); else rig.rotation.y+=dt*.15;
+  renderer.render(scene,camera);
+});
+</script>
+</body>
+</html>
